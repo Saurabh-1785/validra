@@ -22,6 +22,8 @@ export default function SignupPage() {
   const [resendLoading, setResendLoading] = useState(false);
   const [resendNotice, setResendNotice] = useState<string | null>(null);
   const [cooldown, setCooldown] = useState(0);
+  const [verified, setVerified] = useState(false);
+  const [waitExpired, setWaitExpired] = useState(false);
   const router = useRouter();
   const { user } = useAuth();
 
@@ -35,6 +37,72 @@ export default function SignupPage() {
     const timer = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
     return () => clearTimeout(timer);
   }, [cooldown]);
+
+  // The verification link is often opened on another device (e.g. a phone),
+  // which signs in only that device. While this screen waits, quietly retry
+  // signing in with the password just entered: Supabase refuses with
+  // "email not confirmed" until the link is clicked anywhere, then succeeds,
+  // and this device moves to the dashboard too.
+  useEffect(() => {
+    if (!success) return;
+
+    const POLL_MS = 20_000; // stays well under Supabase's sign-in rate limit
+    const MIN_GAP_MS = 5_000;
+    const GIVE_UP_MS = 30 * 60_000;
+    const startedAt = Date.now();
+    const signInEmail = email.trim();
+    let stopped = false;
+    let inFlight = false;
+    let lastCheck = 0;
+
+    const check = async () => {
+      if (stopped || inFlight || document.visibilityState !== 'visible') return;
+      if (Date.now() - startedAt > GIVE_UP_MS) {
+        stopped = true;
+        setWaitExpired(true);
+        return;
+      }
+      if (Date.now() - lastCheck < MIN_GAP_MS) return;
+
+      inFlight = true;
+      lastCheck = Date.now();
+      const { data, error } = await supabase.auth
+        .signInWithPassword({ email: signInEmail, password })
+        .catch((err) => ({ data: null, error: err }));
+      inFlight = false;
+      if (stopped) return;
+
+      if (!error && data?.session) {
+        stopped = true;
+        setVerified(true);
+        router.replace('/dashboard');
+        return;
+      }
+      const code = (error as { code?: string } | null)?.code;
+      const stillWaiting =
+        code === 'email_not_confirmed' ||
+        /email not confirmed/i.test(error?.message ?? '') ||
+        code === 'over_request_rate_limit' ||
+        error?.status === 429 ||
+        error?.name === 'AuthRetryableFetchError';
+      if (!stillWaiting) {
+        // Something else went wrong (e.g. password changed): stop and let them sign in by hand.
+        stopped = true;
+        setWaitExpired(true);
+      }
+    };
+
+    const interval = setInterval(check, POLL_MS);
+    // Coming back to this tab after clicking the link elsewhere checks right away.
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      stopped = true;
+      clearInterval(interval);
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [success, email, password, router]);
 
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -130,7 +198,12 @@ export default function SignupPage() {
     >
       <FormError error={error} />
 
-      {success ? (
+      {success && verified ? (
+        <div role="status" className="alert alert-success">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+          <p>Email verified. Taking you to your dashboard…</p>
+        </div>
+      ) : success ? (
         <div className="space-y-4">
           <div role="status" className="alert alert-success">
             <MailCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
@@ -139,6 +212,20 @@ export default function SignupPage() {
               your address and we&apos;ll take you straight to your dashboard.
             </p>
           </div>
+          {waitExpired ? (
+            <p className="text-[13.5px] text-ink-2">
+              Already clicked the link?{' '}
+              <Link href="/login" className="link">
+                Sign in
+              </Link>{' '}
+              to continue.
+            </p>
+          ) : (
+            <p className="flex items-center gap-2 text-[13.5px] text-ink-2" aria-live="polite">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-3" aria-hidden />
+              Waiting for verification. Opening the link on your phone works too: this page will continue on its own.
+            </p>
+          )}
           {resendNotice && (
             <div role="status" className="alert alert-info">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden />
