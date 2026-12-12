@@ -23,7 +23,7 @@ export type DocumentType = 'brd' | 'prd' | 'epic' | 'story' | 'task' | 'sprint_p
 
 export type DocumentStatus = 'draft' | 'review' | 'approved' | 'rejected' | 'published';
 
-export type IntegrationType = 'jira' | 'github' | 'linear' | 'notion';
+export type IntegrationType = 'jira' | 'github' | 'linear' | 'notion' | 'n8n';
 
 // ─── Embedding Types ─────────────────────────────────────────
 
