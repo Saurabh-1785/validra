@@ -15,7 +15,7 @@
 
 import express, { Request, Response } from 'express';
 import cors from 'cors';
-import settings from './config';
+import settings, { integrationStatus } from './config';
 import { checkSupabaseConnection } from './db/supabase';
 import { errorHandler } from './middleware/errorHandler';
 
@@ -42,6 +42,13 @@ import { intelligenceRouter } from './routes/intelligence';
 // Layer 4 — Publishing
 import { publishRouter } from './routes/publish';
 
+// Agentic workflow, governance, learning
+import { workflowsRouter } from './routes/workflows';
+import { systemRouter } from './routes/system';
+import { learningRouter } from './routes/learning';
+import { startWorkflowWorker } from './services/agent/runService';
+import { startAdaptionPoller } from './services/adaption/jobs';
+
 // ─── App Setup ────────────────────────────────────────────────
 
 const app = express();
@@ -54,6 +61,10 @@ console.info('='.repeat(60));
 console.info(`  Supabase:  ${settings.supabaseConfigured ? '✅ configured' : '❌ not configured'}`);
 console.info(`  Google AI: ${settings.googleConfigured ? '✅ configured' : '⏭️  not configured (needed for embeddings)'}`);
 console.info(`  Ingestion: ✅ manual, csv, and multi-source connectors ready`);
+for (const [name, st] of Object.entries(integrationStatus())) {
+  const icon = st.state === 'enabled' ? '✅' : st.state === 'disabled' ? '⏭️ ' : '⚠️ ';
+  console.info(`  ${name.padEnd(22)} ${icon} ${st.state} — ${st.detail}`);
+}
 console.info('-'.repeat(60));
 
 // ─── CORS ─────────────────────────────────────────────────────
@@ -68,7 +79,8 @@ app.use(
     ],
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Validra-Ingestion-Key'],
+    exposedHeaders: ['Content-Disposition'],
   }),
 );
 
@@ -148,6 +160,12 @@ app.use('/intelligence', intelligenceRouter);
 
 app.use('/publish', publishRouter);
 
+// ─── Agentic workflow, governance, learning ──────────────────
+
+app.use('/workflows', workflowsRouter);
+app.use('/system', systemRouter);
+app.use('/learning', learningRouter);
+
 // ─── 404 Handler ──────────────────────────────────────────────
 
 app.use((_req: Request, res: Response) => {
@@ -171,6 +189,11 @@ app.listen(PORT, HOST, () => {
 
   // Start background scheduler (opt-in via SCHEDULER_ENABLED=true)
   startScheduler();
+
+  // Durable LangGraph worker (reclaims interrupted runs after a restart)
+  startWorkflowWorker();
+  // Optional Adaption job status polling (no-op unless ADAPTION_ENABLED)
+  startAdaptionPoller();
 });
 
 export default app;
