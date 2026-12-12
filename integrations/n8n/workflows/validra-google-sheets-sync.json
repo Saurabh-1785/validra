@@ -1,0 +1,165 @@
+{
+  "name": "Validra – Google Sheets feedback sync",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "id": "1b0f6a52-0001-4c39-9a3e-5d0c1f000001",
+      "name": "Every 30 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_SHEET_ID/edit"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Responses"
+        },
+        "options": {}
+      },
+      "id": "1b0f6a52-0002-4c39-9a3e-5d0c1f000002",
+      "name": "Read sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Map sheet rows to Validra events. Uses a stable response id, never the row number.\nconst MAX_CHARS = 10000;\nconst BATCH = 200;\nconst events = [];\nlet skipped = 0;\nfor (const item of $input.all()) {\n  const row = item.json;\n  const id = String(row.id ?? '').trim();\n  const content = String(row.feedback ?? '').trim();\n  if (!id || !content || content.length > MAX_CHARS) { skipped++; continue; }\n  const event = { source: 'google_sheets', external_id: id, content };\n  if (row.author) event.author = String(row.author).trim().slice(0, 200);\n  const rating = Number(row.rating);\n  if (row.rating !== undefined && row.rating !== '' && Number.isFinite(rating) && rating >= 0 && rating <= 10) event.rating = rating;\n  if (row.submitted_at && !Number.isNaN(Date.parse(row.submitted_at))) event.created_at = new Date(row.submitted_at).toISOString();\n  events.push(event);\n}\nconst batches = [];\nfor (let i = 0; i < events.length; i += BATCH) {\n  batches.push({ json: { events: events.slice(i, i + BATCH), skipped: i === 0 ? skipped : 0 } });\n}\nif (batches.length === 0 && skipped > 0) console.log(`Validra sync: ${skipped} rows skipped (missing id or feedback)`);\nreturn batches;"
+      },
+      "id": "1b0f6a52-0003-4c39-9a3e-5d0c1f000003",
+      "name": "Map rows to events",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.VALIDRA_API_URL || 'http://host.docker.internal:8000' }}/api/ingestion/n8n/events",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ events: $json.events }) }}",
+        "options": {}
+      },
+      "id": "1b0f6a52-0004-4c39-9a3e-5d0c1f000004",
+      "name": "Send to Validra",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Validra ingestion key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Summarize what Validra accepted. Visible in the execution log.\nlet accepted = 0, duplicates = 0, errors = 0, batch = 'not_triggered';\nfor (const item of $input.all()) {\n  accepted += item.json.accepted ?? 0;\n  duplicates += item.json.duplicates ?? 0;\n  errors += (item.json.errors ?? []).length;\n  if (item.json.batch_analysis && item.json.batch_analysis !== 'not_triggered') batch = item.json.batch_analysis;\n}\nconst skipped = $('Map rows to events').all().reduce((n, i) => n + (i.json.skipped ?? 0), 0);\nreturn [{ json: { accepted, duplicates, errors, skipped, batch_analysis: batch, synced_at: new Date().toISOString() } }];"
+      },
+      "id": "1b0f6a52-0005-4c39-9a3e-5d0c1f000005",
+      "name": "Log sync counts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Every 30 minutes": {
+      "main": [
+        [
+          {
+            "node": "Read sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read sheet": {
+      "main": [
+        [
+          {
+            "node": "Map rows to events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map rows to events": {
+      "main": [
+        [
+          {
+            "node": "Send to Validra",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to Validra": {
+      "main": [
+        [
+          {
+            "node": "Log sync counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

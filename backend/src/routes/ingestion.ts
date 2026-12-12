@@ -13,6 +13,17 @@
 
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireAuth } from '../middleware/auth';
+import settings from '../config';
+import {
+  assertN8nEnabled,
+  authenticateIngestion,
+  createIngestionCredential,
+  getN8nStatus,
+  ingestEvents,
+  rateLimit,
+  requestBatchAnalysis,
+  tokenFromHeaders,
+} from '../services/ingestion/n8n';
 
 // Normalizers
 import {
@@ -53,6 +64,73 @@ import {
 } from '../types/feedback';
 
 export const ingestionRouter = Router();
+
+// ─── Legacy webhooks: disabled by default ─────────────────────
+// They have no owner (feedback lands with user_id NULL and is never used)
+// and signature checks were optional. Use the authenticated n8n endpoint
+// instead. LEGACY_WEBHOOKS_ENABLED=true restores the old behaviour.
+ingestionRouter.use('/webhooks', (_req: Request, res: Response, next: NextFunction) => {
+  if (settings.legacyWebhooksEnabled) return next();
+  res.status(410).json({
+    detail: 'Legacy unauthenticated webhooks are disabled. Send events to POST /api/ingestion/n8n/events with an X-Validra-Ingestion-Key credential.',
+  });
+});
+
+// ─── n8n authenticated ingestion ──────────────────────────────
+
+/** Credential-authenticated: owner comes from the token, never from the body. */
+async function n8nAuth(req: Request): Promise<Record<string, unknown>> {
+  assertN8nEnabled();
+  const integration = await authenticateIngestion(tokenFromHeaders(req.headers));
+  rateLimit(String(integration['id']));
+  return integration;
+}
+
+ingestionRouter.post('/n8n/events', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const integration = await n8nAuth(req);
+    const result = await ingestEvents(integration, req.body);
+    const status = result.accepted === 0 && result.duplicates === 0 && result.errors.length > 0 ? 422 : 200;
+    res.status(status).json({ status: result.errors.length ? 'partial' : 'ok', ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ingestionRouter.post('/n8n/trigger-analysis', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const integration = await n8nAuth(req);
+    res.status(202).json({ batch_analysis: requestBatchAnalysis(String(integration['user_id']), 'manual') });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ingestionRouter.post('/n8n/credentials', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    assertN8nEnabled();
+    const { integration, token } = await createIngestionCredential(req.userId!, (req.body ?? {})['name']);
+    res.status(201).json({ integration, token, notice: 'Copy this token now; it is stored only as a hash and cannot be shown again.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ingestionRouter.get('/n8n/status', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(await getN8nStatus(req.userId!));
+  } catch (err) {
+    next(err);
+  }
+});
+
+ingestionRouter.post('/n8n/analyze', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.status(202).json({ batch_analysis: requestBatchAnalysis(req.userId!, 'manual') });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // ─── POST /appstore — App Store & Google Play Review Ingestion ─
 
@@ -383,6 +461,8 @@ ingestionRouter.get(
     res.json({
       engine: 'Layer 1 Multi-Source Ingestion',
       version: '1.0.0',
+      n8n: { enabled: settings.n8nEnabled, endpoint: 'POST /api/ingestion/n8n/events', auth: 'X-Validra-Ingestion-Key' },
+      legacy_webhooks_enabled: settings.legacyWebhooksEnabled,
       connectors: {
         appstore: { available: true, type: 'poll' },
         google_play: { available: true, type: 'poll' },

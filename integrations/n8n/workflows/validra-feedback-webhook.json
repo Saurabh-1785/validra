@@ -1,0 +1,201 @@
+{
+  "name": "Validra – Feedback webhook",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "validra-feedback",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "2c1e7b63-0001-4d4a-8b4f-6e1d2a000001",
+      "name": "Feedback webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "2c1e7b63-0000-4d4a-8b4f-6e1d2a0000ff",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Webhook caller secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate and normalize the webhook payload. Callers send {source?, events:[...]} or one event object.\nconst MAX_CHARS = 10000;\nconst body = $json.body ?? {};\nconst source = String(body.source ?? 'webhook').toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 32) || 'webhook';\nconst raw = Array.isArray(body.events) ? body.events : [body];\nconst events = [];\nconst rejected = [];\nraw.slice(0, 200).forEach((e, index) => {\n  const id = String(e?.id ?? e?.external_id ?? '').trim();\n  const content = String(e?.feedback ?? e?.content ?? '').trim();\n  if (!id) return rejected.push({ index, error: 'missing id' });\n  if (!content) return rejected.push({ index, error: 'missing feedback' });\n  if (content.length > MAX_CHARS) return rejected.push({ index, error: 'feedback too long' });\n  const ev = { source: source.length >= 2 ? source : 'webhook', external_id: id.slice(0, 200), content };\n  if (e.author) ev.author = String(e.author).slice(0, 200);\n  const rating = Number(e.rating);\n  if (e.rating !== undefined && e.rating !== '' && Number.isFinite(rating) && rating >= 0 && rating <= 10) ev.rating = rating;\n  const ts = e.submitted_at ?? e.created_at;\n  if (ts && !Number.isNaN(Date.parse(ts))) ev.created_at = new Date(ts).toISOString();\n  events.push(ev);\n});\nif (raw.length > 200) rejected.push({ index: 200, error: 'more than 200 events; extra ignored' });\nreturn [{ json: { events, rejected } }];"
+      },
+      "id": "2c1e7b63-0002-4d4a-8b4f-6e1d2a000002",
+      "name": "Validate and map",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2c1e7b63-00c1-4d4a-8b4f-6e1d2a0000c1",
+              "leftValue": "={{ $json.events.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "2c1e7b63-0003-4d4a-8b4f-6e1d2a000003",
+      "name": "Any valid events?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.VALIDRA_API_URL || 'http://host.docker.internal:8000' }}/api/ingestion/n8n/events",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ events: $json.events }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "2c1e7b63-0004-4d4a-8b4f-6e1d2a000004",
+      "name": "Send to Validra",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        660,
+        -100
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Validra ingestion key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: $json.statusCode < 300 ? ($json.body.status ?? 'ok') : 'error', accepted: $json.body.accepted ?? 0, duplicates: $json.body.duplicates ?? 0, errors: ($json.body.errors ?? []).length + $('Validate and map').item.json.rejected.length, detail: $json.statusCode < 300 ? undefined : $json.body.detail }) }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode < 300 ? 200 : 502 }}"
+        }
+      },
+      "id": "2c1e7b63-0005-4d4a-8b4f-6e1d2a000005",
+      "name": "Respond with counts",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        880,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'rejected', accepted: 0, errors: $json.rejected }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "2c1e7b63-0006-4d4a-8b4f-6e1d2a000006",
+      "name": "Respond invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        660,
+        100
+      ]
+    }
+  ],
+  "connections": {
+    "Feedback webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate and map",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate and map": {
+      "main": [
+        [
+          {
+            "node": "Any valid events?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any valid events?": {
+      "main": [
+        [
+          {
+            "node": "Send to Validra",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to Validra": {
+      "main": [
+        [
+          {
+            "node": "Respond with counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

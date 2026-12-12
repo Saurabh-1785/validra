@@ -1,0 +1,35 @@
+# Self-hosted n8n for Validra feedback ingestion.
+#
+#   cp integrations/n8n/.env.example integrations/n8n/.env   # then fill it in
+#   docker compose -f integrations/n8n/docker-compose.yml --env-file integrations/n8n/.env up -d
+#
+# n8n is optional: Validra's core workflow runs without it.
+services:
+  n8n:
+    image: n8nio/n8n:2.50.9 # pinned; upgrade deliberately
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678" # local only; put a TLS proxy in front to expose it
+    environment:
+      # Encrypts credentials stored inside n8n. Keep it stable: changing it
+      # makes existing n8n credentials unreadable.
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:?set N8N_ENCRYPTION_KEY in integrations/n8n/.env}
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_PROTOCOL=${N8N_PROTOCOL:-http}
+      - WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://localhost:5678/}
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-UTC}
+      - N8N_DIAGNOSTICS_ENABLED=false
+      - N8N_PERSONALIZATION_ENABLED=false
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      # Read by the workflows ($env.VALIDRA_API_URL). From inside Docker the
+      # host backend is host.docker.internal, not localhost.
+      - VALIDRA_API_URL=${VALIDRA_API_URL:-http://host.docker.internal:8000}
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/workflows:ro
+
+volumes:
+  n8n_data:
