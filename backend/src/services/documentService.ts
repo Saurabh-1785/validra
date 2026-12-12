@@ -6,7 +6,9 @@
  * function is scoped to the authenticated user.
  */
 
-import { getSupabaseClient, fetchAllRows } from '../db/supabase';
+import { getSupabaseClient, fetchAllRows, isMissingColumnError, withoutKeys } from '../db/supabase';
+import { documentContentHash } from './ai/evidence';
+import { encryptSecret } from './governance/secrets';
 import {
   advanceClusterStatus,
   getOwnedDocument,
@@ -18,7 +20,7 @@ type DbRow = Record<string, unknown>;
 
 export const DOCUMENT_TYPES = ['brd', 'prd', 'epic', 'story', 'task', 'sprint_plan', 'devils_advocate', 'decision_override'];
 const INTERNAL_METADATA_TYPES = ['devils_advocate', 'decision_override'];
-export const INTEGRATION_TYPES = ['jira', 'github', 'linear', 'notion'];
+export const INTEGRATION_TYPES = ['jira', 'github', 'linear', 'notion', 'n8n'];
 
 /** Statuses a client may set directly via PATCH. Approval/rejection/publishing go through their own flows. */
 const CLIENT_SETTABLE_STATUSES = ['draft', 'review'];
@@ -136,14 +138,36 @@ export async function updateDocument(
 
   if (Object.keys(updateData).length === 0) return current;
 
-  const { data, error } = await db
+  if (contentChanged || titleChanged) {
+    updateData['content_hash'] = documentContentHash({
+      title: titleChanged ? updates.title : current['title'],
+      content: contentChanged ? updates.content : current['content'],
+    });
+  }
+
+  let { data, error } = await db
     .from('documents')
     .update(updateData)
     .eq('id', documentId)
     .eq('user_id', userId)
     .select()
     .single();
+  if (isMissingColumnError(error)) {
+    ({ data, error } = await db
+      .from('documents')
+      .update(withoutKeys(updateData, ['content_hash']))
+      .eq('id', documentId)
+      .eq('user_id', userId)
+      .select()
+      .single());
+  }
   if (error || !data) throw new Error(`Failed to update document: ${error?.message}`);
+
+  // A changed parent invalidates the approval of everything derived from it.
+  if (contentChanged) {
+    const { markDescendantsStale } = await import('./approvalService');
+    await markDescendantsStale(documentId, userId);
+  }
   return data as DbRow;
 }
 
@@ -161,61 +185,17 @@ export async function deleteDocument(documentId: string, userId: string): Promis
 
 // ─── Approval / Review Gate ────────────────────────────────────
 
-const APPROVAL_CLUSTER_STATUS: Record<string, string> = {
-  brd: 'brd_generated',
-  prd: 'prd_generated',
-  story: 'stories_generated',
-  task: 'tasks_generated',
-};
-
+/** Backwards-compatible wrapper around the shared, version-bound approval service. */
 export async function createApproval(params: {
   documentId: string;
   userId: string;
   approved: boolean;
   reviewNotes?: string;
   editedContent?: DbRow;
+  expectedContentHash?: string;
 }): Promise<DbRow> {
-  const db = getSupabaseClient();
-  const { documentId, userId, approved, reviewNotes, editedContent } = params;
-
-  const doc = await getOwnedDocument(documentId, userId);
-  if (doc['status'] === 'published') {
-    throw new ConflictError('Document is already published; its review decision can no longer change');
-  }
-  if (editedContent !== undefined && editedContent !== null && (typeof editedContent !== 'object' || Array.isArray(editedContent))) {
-    throw new BadRequestError("'edited_content' must be a JSON object");
-  }
-
-  const { data, error } = await db
-    .from('approvals')
-    .insert({
-      document_id: documentId,
-      approved,
-      reviewed_by: userId,
-      review_notes: reviewNotes ?? null,
-      original_content: doc['content'],
-      edited_content: editedContent ?? null,
-    })
-    .select()
-    .single();
-  if (error || !data) throw new Error(`Failed to create approval: ${error?.message}`);
-
-  const docUpdate: DbRow = { status: approved ? 'approved' : 'rejected' };
-  if (approved && editedContent && JSON.stringify(editedContent) !== JSON.stringify(doc['content'])) {
-    docUpdate['content'] = editedContent;
-    docUpdate['version'] = ((doc['version'] as number) ?? 1) + 1;
-  }
-  const { error: updErr } = await db.from('documents').update(docUpdate).eq('id', documentId);
-  if (updErr) throw new Error(`Approval recorded but document update failed: ${updErr.message}`);
-
-  // Forward-only: approving an earlier-stage document never rewinds the cluster.
-  const target = APPROVAL_CLUSTER_STATUS[doc['type'] as string];
-  if (approved && target && doc['cluster_id']) {
-    await advanceClusterStatus(doc['cluster_id'] as string, target);
-  }
-
-  console.info(`✅ Document ${documentId} ${approved ? 'approved' : 'rejected'} by ${userId}`);
-  return data as DbRow;
+  const { reviewDocument } = await import('./approvalService');
+  return reviewDocument({ ...params, editedContent: params.editedContent ?? null });
 }
 
 export async function listApprovals(params: {
@@ -271,7 +251,7 @@ export async function createIntegration(params: {
       user_id: params.userId,
       type: params.intType,
       name: params.name.trim(),
-      api_key: params.apiKey,
+      api_key: params.intType === 'n8n' ? params.apiKey : encryptSecret(params.apiKey),
       api_url: params.apiUrl ?? null,
       project_id: params.projectId ?? null,
       config: params.config ?? {},
@@ -322,7 +302,7 @@ export async function updateIntegration(
 
   const updateData: DbRow = {};
   if (updates.name !== undefined) updateData['name'] = updates.name;
-  if (updates.apiKey !== undefined && updates.apiKey !== '***masked***') updateData['api_key'] = updates.apiKey;
+  if (updates.apiKey !== undefined && updates.apiKey !== '***masked***') updateData['api_key'] = encryptSecret(updates.apiKey);
   if (updates.apiUrl !== undefined) updateData['api_url'] = updates.apiUrl;
   if (updates.projectId !== undefined) updateData['project_id'] = updates.projectId;
   if (updates.config !== undefined) updateData['config'] = updates.config;

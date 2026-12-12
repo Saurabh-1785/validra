@@ -24,13 +24,15 @@ function approvalToResponse(a: DbRow) {
     reviewed_by: a['reviewed_by'] ?? '',
     review_notes: a['review_notes'] ?? null,
     has_edits: a['edited_content'] != null,
+    content_hash: a['content_hash'] ?? null,
+    document_version: a['document_version'] ?? null,
     reviewed_at: String(a['reviewed_at'] ?? a['created_at'] ?? ''),
     message: a['approved'] ? 'approved' : 'rejected',
   };
 }
 
 approvalsRouter.post('/', async (req: Request, res: Response, next: NextFunction) => {
-  const body = req.body as ApprovalCreate;
+  const body = req.body as ApprovalCreate & { expected_content_hash?: unknown };
   if (!body.document_id) {
     res.status(422).json({ detail: "'document_id' is required" });
     return;
@@ -46,6 +48,7 @@ approvalsRouter.post('/', async (req: Request, res: Response, next: NextFunction
       approved: body.approved,
       reviewNotes: body.review_notes,
       editedContent: body.edited_content,
+      expectedContentHash: typeof body.expected_content_hash === 'string' ? body.expected_content_hash : undefined,
     });
     res.status(201).json(approvalToResponse(approval));
   } catch (err) {

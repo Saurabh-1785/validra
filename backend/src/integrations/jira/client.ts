@@ -13,6 +13,7 @@
 
 import { mapToJira, JiraPayload } from './mapper';
 import { BadRequestError } from '../../utils/errors';
+import { decryptSecret } from '../../services/governance/secrets';
 
 type Task = Record<string, unknown>;
 type Integration = Record<string, unknown>;
@@ -43,7 +44,7 @@ function credsFrom(integration: Integration): JiraCreds {
   const creds = {
     apiUrl: integration['api_url'] as string,
     email: config['email'] as string,
-    apiKey: integration['api_key'] as string,
+    apiKey: decryptSecret(integration['api_key']),
     projectKey: integration['project_id'] as string,
   };
   if (!creds.apiUrl || !creds.email || !creds.apiKey || !creds.projectKey) {
@@ -183,17 +184,50 @@ export async function publishToJira(
     const detail = await readJiraError(res);
     console.error(`Jira create issue ${res.status}:`, detail);
     const explained = explainStatus(res.status, creds);
-    if (explained) throw new Error(explained);
+    // A 4xx response means Jira refused the create: nothing exists externally.
+    // 5xx/timeouts are uncertain and are reconciled before any retry.
+    const definite = res.status >= 400 && res.status < 500;
+    if (explained) throw Object.assign(new Error(explained), { definite });
     const fieldProblems = Object.entries(detail.fields).map(([field, msg]) => `${field}: ${msg}`);
     const reasons = [...detail.messages, ...fieldProblems]
       .map((r) => r.trim().replace(/\.+$/, ''))
       .filter(Boolean)
       .join('; ');
-    throw new Error(
-      `Jira didn’t create the issue${reasons ? `: ${reasons}` : ''}. This usually means project ${creds.projectKey} requires a field Validra doesn’t fill in.`,
+    throw Object.assign(
+      new Error(
+        `Jira didn’t create the issue${reasons ? `: ${reasons}` : ''}. This usually means project ${creds.projectKey} requires a field Validra doesn’t fill in.`,
+      ),
+      { definite },
     );
   }
 
   const data = (await res.json()) as { key: string };
   return { external_id: data.key, external_url: `${base}/browse/${data.key}`, external_status: 'To Do' };
+}
+
+/**
+ * Reconciliation: finds an issue previously created for a publish operation
+ * (each Validra issue carries a unique `validra-op-…` label). Returns null if
+ * none exists. Used before retrying an uncertain write so a retry never
+ * creates a duplicate ticket.
+ */
+export async function findIssueByLabel(
+  integration: Integration,
+  label: string,
+): Promise<{ external_id: string; external_url: string; external_status: string } | null> {
+  const config = (integration['config'] ?? {}) as Record<string, unknown>;
+  if (config['dry_run'] === true) return null;
+  const creds = credsFrom(integration);
+  const base = normalizeJiraUrl(creds.apiUrl);
+  if (!/^[a-z0-9-]+$/i.test(label)) throw new Error('Invalid reconciliation label');
+  const jql = `project = "${creds.projectKey.replace(/"/g, '')}" AND labels = "${label}"`;
+  const res = await jiraFetch(creds, `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=status&maxResults=1`);
+  if (!res.ok) {
+    console.error(`Jira reconciliation search ${res.status}:`, await readJiraError(res));
+    throw new Error(explainStatus(res.status, creds) ?? 'Could not check Jira for an existing ticket.');
+  }
+  const body = (await res.json()) as { issues?: Array<{ key: string; fields?: { status?: { name?: string } } }> };
+  const hit = body.issues?.[0];
+  if (!hit) return null;
+  return { external_id: hit.key, external_url: `${base}/browse/${hit.key}`, external_status: hit.fields?.status?.name ?? 'Open' };
 }

@@ -8,6 +8,7 @@
  * DELETE /documents/:id    — Delete document
  */
 
+import { documentContentHash } from '../services/ai/evidence';
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireAuth } from '../middleware/auth';
 import { createDocument, listDocuments, updateDocument, deleteDocument } from '../services/documentService';
@@ -29,6 +30,8 @@ export function docToResponse(doc: DbRow) {
     version: doc['version'] ?? 1,
     parent_id: doc['parent_id'] ?? null,
     status: doc['status'] ?? 'draft',
+    stale: doc['stale'] === true,
+    content_hash: documentContentHash(doc),
     created_at: String(doc['created_at'] ?? ''),
     updated_at: String(doc['updated_at'] ?? ''),
   };
