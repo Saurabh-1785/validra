@@ -1,0 +1,13 @@
+{
+  "name": "validra",
+  "version": "1.0.0",
+  "description": "Validra Product Operations Platform",
+  "scripts": {
+    "build": "npm install --prefix backend && npm run --prefix backend build",
+    "start": "npm run --prefix backend start"
+  },
+  "dependencies": {
+    "@supabase/ssr": "^0.10.3",
+    "@supabase/supabase-js": "^2.105.4"
+  }
+}
