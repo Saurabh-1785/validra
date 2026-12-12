@@ -5,7 +5,7 @@ import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from './AuthContext';
 import { LoadingState } from './app/primitives';
 
-const PUBLIC_PATHS = ['/', '/login', '/signup', '/verify-otp', '/auth/callback', '/privacy', '/terms'];
+const PUBLIC_PATHS = ['/', '/login', '/signup', '/verify-email', '/auth/callback', '/privacy', '/terms'];
 
 export default function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();

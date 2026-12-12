@@ -80,9 +80,9 @@ export function friendlyAuthError(
   }
   if (code === 'email_not_confirmed' || has(raw, 'email not confirmed')) {
     return {
-      message: "This email isn't confirmed yet. Enter the 6-digit code we emailed you to finish setting up your account.",
+      message: "This email isn't confirmed yet. Click the verification link we emailed you to finish setting up your account.",
       action: context.email
-        ? { label: 'Enter your code', href: `/verify-otp?email=${encodeURIComponent(context.email)}` }
+        ? { label: 'Resend verification email', href: `/verify-email?email=${encodeURIComponent(context.email)}` }
         : undefined,
     };
   }
@@ -120,10 +120,12 @@ export function friendlyAuthError(
     return { message: 'Google sign-in was cancelled before completion. Try again whenever you are ready.' };
   }
 
-  // ── One-time codes ──
-  if (code === 'otp_expired' || (action === 'verify' && has(raw, 'token has expired', 'invalid'))) {
+  // ── Verification links ──
+  if (code === 'otp_expired' || has(raw, 'link is invalid or has expired') || (action === 'verify' && has(raw, 'token has expired', 'invalid'))) {
     return {
-      message: "That code has expired or doesn't match. Send a new code and use the one from the newest email.",
+      message:
+        'That verification link has expired or was already used. Sign in to check whether your email is confirmed, or sign up again to get a fresh link.',
+      action: { label: 'Sign in', href: '/login' },
     };
   }
 
@@ -141,7 +143,7 @@ export function friendlyAuthError(
   }
 
   // ── Anything else ──
-  const verb = { signin: 'signing you in', signup: 'creating your account', verify: 'checking your code', resend: 'sending a new code' }[action];
+  const verb = { signin: 'signing you in', signup: 'creating your account', verify: 'verifying your email', resend: 'sending a new verification email' }[action];
   return {
     message: `Something went wrong while ${verb}. Try again in a moment.`,
     devHint: raw.message ? `Supabase said: ${raw.message}${code ? ` (${code})` : ''}` : undefined,

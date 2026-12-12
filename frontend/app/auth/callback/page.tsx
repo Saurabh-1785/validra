@@ -18,9 +18,13 @@ function AuthCallbackContent() {
   useEffect(() => {
     let active = true;
 
-    const rawError = searchParams.get('error_description') || searchParams.get('error');
+    // Supabase reports a failed email link (expired, already used) in the query
+    // string for PKCE, and in the URL hash for the implicit flow.
+    const hashParams = new URLSearchParams(typeof window !== 'undefined' ? window.location.hash.slice(1) : '');
+    const param = (key: string) => searchParams.get(key) || hashParams.get(key);
+    const rawError = param('error_description') || param('error');
     if (rawError) {
-      setError(friendlyAuthError({ message: rawError }, 'signin'));
+      setError(friendlyAuthError({ message: rawError, code: param('error_code') || undefined }, 'signin'));
       return;
     }
 

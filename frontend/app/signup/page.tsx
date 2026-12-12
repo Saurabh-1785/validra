@@ -100,7 +100,7 @@ export default function SignupPage() {
     if (error) {
       setError(friendlyAuthError(error, 'resend', { email: email.trim() }));
     } else {
-      setResendNotice(`A new verification email and code were sent to ${email.trim()}.`);
+      setResendNotice(`A new verification link was sent to ${email.trim()}. Links from earlier emails no longer work.`);
       setCooldown(60);
     }
     setResendLoading(false);
@@ -135,8 +135,8 @@ export default function SignupPage() {
           <div role="status" className="alert alert-success">
             <MailCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
             <p>
-              We sent a verification email to <strong className="font-semibold">{email}</strong>. Click the link in it, or
-              enter the 6-digit code if you received one.
+              We sent a verification link to <strong className="font-semibold">{email}</strong>. Click it to confirm
+              your address and we&apos;ll take you straight to your dashboard.
             </p>
           </div>
           {resendNotice && (
@@ -145,9 +145,6 @@ export default function SignupPage() {
               <p>{resendNotice}</p>
             </div>
           )}
-          <Link href={`/verify-otp?email=${encodeURIComponent(email.trim())}`} className="btn btn-primary btn-lg w-full">
-            Enter verification code <ArrowRight className="arrow h-4 w-4" aria-hidden />
-          </Link>
           <button
             type="button"
             onClick={handleResend}
@@ -156,10 +153,10 @@ export default function SignupPage() {
           >
             {resendLoading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <RefreshCw className="h-4 w-4" aria-hidden />}
             {resendLoading
-              ? 'Sending new code…'
+              ? 'Sending new link…'
               : cooldown > 0
-              ? `Resend code in ${cooldown}s`
-              : 'Resend code'}
+              ? `Resend link in ${cooldown}s`
+              : 'Resend verification email'}
           </button>
         </div>
       ) : (

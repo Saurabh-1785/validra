@@ -25,7 +25,7 @@ const NAV = [
   { href: '/learning', label: 'Learning', icon: GraduationCap, isActive: (p: string) => p === '/learning' },
 ];
 
-const AUTH_PATHS = ['/login', '/signup', '/verify-otp', '/complete-profile', '/auth/callback', '/privacy', '/terms'];
+const AUTH_PATHS = ['/login', '/signup', '/verify-email', '/complete-profile', '/auth/callback', '/privacy', '/terms'];
 
 function breadcrumb(pathname: string): { label: string; href?: string }[] {
   if (pathname.startsWith('/pipeline')) return [{ label: 'Inbox', href: '/dashboard' }, { label: 'Pipeline' }];
