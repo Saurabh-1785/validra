@@ -22,6 +22,14 @@ const STATUS: Record<string, { label: string; tone: Tone }> = {
   tasks_generated: { label: 'Tasks drafted', tone: 'warning' },
   tickets_created: { label: 'Ticketed', tone: 'success' },
   archived: { label: 'Archived', tone: 'muted' },
+  // agent workflow run statuses
+  queued: { label: 'Queued', tone: 'neutral' },
+  running: { label: 'Running', tone: 'ai' },
+  needs_evidence: { label: 'Needs evidence', tone: 'warning' },
+  awaiting_review: { label: 'Awaiting review', tone: 'info' },
+  failed: { label: 'Failed', tone: 'danger' },
+  completed: { label: 'Completed', tone: 'success' },
+  cancelled: { label: 'Cancelled', tone: 'muted' },
 };
 
 const DOT: Record<Tone, string> = {

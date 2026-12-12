@@ -12,6 +12,7 @@ import { useAuth } from '@/components/AuthContext';
 import { BackLink, LoadingState, PageHeader } from '@/components/app/primitives';
 import { EvidencePanel } from '@/components/intelligence/EvidencePanel';
 import { DecisionChallengerCard } from '@/components/intelligence/DecisionChallengerCard';
+import { AgentWorkflowPanel } from '@/components/workflow/AgentWorkflowPanel';
 import { Check, Sparkles, Loader2, AlertTriangle, ExternalLink, GitMerge, Archive } from 'lucide-react';
 
 
@@ -88,6 +89,15 @@ function PipelineTracker() {
       .then((res) => setChallengerReport(res.report))
       .catch(() => setChallengerReport(null));
   }, [clusterId, loadData, authLoading, session]);
+
+  // The agent workflow creates documents and a critic report in the background.
+  const reloadForWorkflow = useCallback(() => {
+    loadData().catch(() => undefined);
+    api
+      .getDevilsAdvocate(clusterId)
+      .then((res) => setChallengerReport(res.report))
+      .catch(() => undefined);
+  }, [clusterId, loadData]);
 
   // ─── Step executors (each returns fresh data) ───────────────
 
@@ -438,6 +448,13 @@ function PipelineTracker() {
           })}
         </ol>
       </section>
+
+      <AgentWorkflowPanel
+        clusterId={clusterId}
+        documents={documents}
+        disabled={isArchived || busy}
+        onDocumentsChanged={reloadForWorkflow}
+      />
 
       <div className="grid gap-8 lg:grid-cols-2">
         {evidence && <EvidencePanel title={cluster.title} evidence={evidence} />}

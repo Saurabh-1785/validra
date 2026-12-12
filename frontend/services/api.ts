@@ -11,6 +11,15 @@ import {
   EffortLevel,
   DevilsAdvocateReport,
   TimeSavingsSummary,
+  WorkflowRun,
+  GovernanceSummary,
+  IntegrationState,
+  N8nStatus,
+  LearningSummary,
+  CorrectionExample,
+  DatasetVersion,
+  ReferenceExample,
+  EvaluationRun,
 } from '../types/models';
 import { supabase } from '../lib/supabase';
 
@@ -44,11 +53,13 @@ const STATUS_MESSAGE: Record<number, string> = {
 async function toError(response: Response): Promise<Error> {
   const status = response.status;
   let detail: string | undefined;
+  let aiError: string | undefined;
   let isJson = false;
   try {
     const data = await response.json();
     isJson = true;
     detail = data.detail || data.message;
+    aiError = typeof data.ai_error === 'string' ? data.ai_error : undefined;
   } catch {
     // body was not JSON (e.g. the dev proxy couldn't reach the backend)
   }
@@ -63,7 +74,12 @@ async function toError(response: Response): Promise<Error> {
   } else if (status >= 500) {
     if (process.env.NODE_ENV !== 'production') console.warn(`[api] ${status}`, detail ?? '(no detail)');
     // 502 = a tracker (Jira) refused or failed; the backend writes those messages for users.
-    const userFacing = (status === 502 && detail) || (status === 503 && detail?.startsWith('Database unavailable') && detail);
+    // 503 is also used for missing migrations and an unavailable AI gateway; those messages are written for operators.
+    const userFacing =
+      (status === 502 && detail) ||
+      (status === 503 &&
+        (detail?.startsWith('Database unavailable') || detail?.includes('migrations/') || aiError === 'gateway_unavailable') &&
+        detail);
     message = userFacing || SERVER_TROUBLE;
   } else if (STATUS_MESSAGE[status] && (status === 401 || !detail || detail === 'Not found')) {
     message = STATUS_MESSAGE[status];
@@ -209,7 +225,7 @@ export const api = {
   },
 
   /** Approve a document. Pass `editedContent` to approve with reviewer edits. Reviewer = signed-in user. */
-  approveDocument(documentId: string, opts: { editedContent?: any; notes?: string } = {}): Promise<any> {
+  approveDocument(documentId: string, opts: { editedContent?: any; notes?: string; expectedContentHash?: string } = {}): Promise<any> {
     return request('/approvals', {
       method: 'POST',
       body: JSON.stringify({
@@ -217,15 +233,120 @@ export const api = {
         approved: true,
         review_notes: opts.notes ?? 'Approved via human review portal',
         edited_content: opts.editedContent,
+        // Binds the approval to the exact version the reviewer saw.
+        expected_content_hash: opts.expectedContentHash,
       }),
     });
   },
 
-  rejectDocument(documentId: string, notes?: string): Promise<any> {
+  rejectDocument(documentId: string, notes?: string, expectedContentHash?: string): Promise<any> {
     return request('/approvals', {
       method: 'POST',
-      body: JSON.stringify({ document_id: documentId, approved: false, review_notes: notes || null }),
+      body: JSON.stringify({ document_id: documentId, approved: false, review_notes: notes || null, expected_content_hash: expectedContentHash }),
     });
+  },
+
+  // --- AGENT WORKFLOW (LangGraph) ---
+  startWorkflow(clusterId: string): Promise<{ run: WorkflowRun; created: boolean }> {
+    return request('/workflows', { method: 'POST', body: JSON.stringify({ cluster_id: clusterId }) });
+  },
+  listWorkflows(clusterId?: string): Promise<{ runs: WorkflowRun[] }> {
+    return request(`/workflows${clusterId ? `?cluster_id=${enc(clusterId)}` : ''}`);
+  },
+  getWorkflow(runId: string): Promise<{ run: WorkflowRun }> {
+    return request(`/workflows/${enc(runId)}`);
+  },
+  resumeWorkflow(runId: string, command: Record<string, unknown>): Promise<{ run: WorkflowRun }> {
+    return request(`/workflows/${enc(runId)}/resume`, { method: 'POST', body: JSON.stringify(command) });
+  },
+  retryWorkflow(runId: string): Promise<{ run: WorkflowRun }> {
+    return request(`/workflows/${enc(runId)}/retry`, { method: 'POST' });
+  },
+  cancelWorkflow(runId: string): Promise<{ run: WorkflowRun }> {
+    return request(`/workflows/${enc(runId)}/cancel`, { method: 'POST' });
+  },
+  getWorkflowGovernance(runId: string): Promise<GovernanceSummary> {
+    return request(`/workflows/${enc(runId)}/governance`);
+  },
+  getGovernance(): Promise<GovernanceSummary> {
+    return request('/system/governance');
+  },
+  getSystemIntegrations(): Promise<{ integrations: Record<string, IntegrationState>; checkpoint_mode: string }> {
+    return request('/system/integrations');
+  },
+
+  // --- n8n INGESTION ---
+  getN8nStatus(): Promise<N8nStatus> {
+    return request('/api/ingestion/n8n/status');
+  },
+  createN8nCredential(name?: string): Promise<{ token: string; notice: string }> {
+    return request('/api/ingestion/n8n/credentials', { method: 'POST', body: JSON.stringify({ name }) });
+  },
+  triggerBatchAnalysis(): Promise<{ batch_analysis: string }> {
+    return request('/api/ingestion/n8n/analyze', { method: 'POST' });
+  },
+
+  // --- LEARNING & EVALUATION ---
+  getLearningSummary(): Promise<LearningSummary> {
+    return request('/learning/summary');
+  },
+  listCorrections(): Promise<{ corrections: CorrectionExample[] }> {
+    return request('/learning/corrections');
+  },
+  setCorrectionConsent(ids: string[], consent: boolean): Promise<{ updated: number }> {
+    return request('/learning/corrections/consent', { method: 'POST', body: JSON.stringify({ ids, consent }) });
+  },
+  deleteCorrection(id: string): Promise<any> {
+    return request(`/learning/corrections/${enc(id)}`, { method: 'DELETE' });
+  },
+  promoteCorrection(id: string): Promise<{ reference_example: ReferenceExample }> {
+    return request(`/learning/corrections/${enc(id)}/promote`, { method: 'POST' });
+  },
+  createDataset(format: 'jsonl' | 'csv' = 'jsonl'): Promise<{ dataset: DatasetVersion; content: string }> {
+    return request('/learning/datasets', { method: 'POST', body: JSON.stringify({ format }) });
+  },
+  /** Rebuilt server-side from records that are still consented; returns the file as a Blob. */
+  async downloadDataset(id: string): Promise<{ blob: Blob; filename: string }> {
+    const token = await getAuthToken();
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/learning/datasets/${enc(id)}/download`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+    } catch {
+      throw new Error("We couldn't reach the Validra server. Check your internet connection, then try again.");
+    }
+    if (!response.ok) throw await toError(response);
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = /filename="([^"]+)"/.exec(disposition);
+    return { blob: await response.blob(), filename: match?.[1] || `dataset-${id}.jsonl` };
+  },
+  listDatasets(): Promise<{ datasets: DatasetVersion[] }> {
+    return request('/learning/datasets');
+  },
+  approveDatasetUpload(id: string): Promise<{ dataset: DatasetVersion }> {
+    return request(`/learning/datasets/${enc(id)}/approve-upload`, { method: 'POST', body: JSON.stringify({ confirm: true }) });
+  },
+  estimateAdaption(id: string): Promise<{ dataset: DatasetVersion }> {
+    return request(`/learning/datasets/${enc(id)}/adaption/estimate`, { method: 'POST' });
+  },
+  startAdaption(id: string, confirmCredits: number): Promise<{ dataset: DatasetVersion }> {
+    return request(`/learning/datasets/${enc(id)}/adaption/start`, { method: 'POST', body: JSON.stringify({ confirm_credits: confirmCredits }) });
+  },
+  listReferenceExamples(): Promise<{ reference_examples: ReferenceExample[] }> {
+    return request('/learning/reference-examples');
+  },
+  reviewReferenceExample(id: string, approve: boolean): Promise<any> {
+    return request(`/learning/reference-examples/${enc(id)}/review`, { method: 'POST', body: JSON.stringify({ approve }) });
+  },
+  runEvaluation(): Promise<{ evaluations: EvaluationRun[] }> {
+    return request('/learning/evaluations', { method: 'POST' });
+  },
+  listEvaluations(): Promise<{ evaluations: EvaluationRun[] }> {
+    return request('/learning/evaluations');
+  },
+  scoreEvaluation(id: string, correctionId: string, score: number): Promise<any> {
+    return request(`/learning/evaluations/${enc(id)}/score`, { method: 'POST', body: JSON.stringify({ correction_id: correctionId, score }) });
   },
 
   getTicketLinks(documentId: string): Promise<{ ticket_links: TicketLink[]; total: number }> {

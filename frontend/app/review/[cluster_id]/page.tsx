@@ -4,7 +4,7 @@ import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { api } from '@/services/api';
-import { Cluster, DevilsAdvocateReport, Document, EvidenceBreakdown, Integration, TicketLink } from '@/types/models';
+import { Cluster, DevilsAdvocateReport, Document, EvidenceBreakdown, EvidenceRef, Integration, TicketLink } from '@/types/models';
 import { useToast } from '@/components/ui/ToastProvider';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import ProtectedRoute from '@/components/ProtectedRoute';
@@ -235,9 +235,16 @@ function DocumentReview() {
     }
     setBusy('approve');
     try {
-      if (titleDirty) await api.updateDocument(activeDocument.id, { title: editTitle });
+      // Approval is bound to the version on screen: if someone else changed the
+      // document since it loaded, the backend refuses instead of approving it blind.
+      let expectedContentHash = activeDocument.content_hash;
+      if (titleDirty) {
+        const renamed = await api.updateDocument(activeDocument.id, { title: editTitle });
+        expectedContentHash = renamed.content_hash ?? expectedContentHash;
+      }
       await api.approveDocument(activeDocument.id, {
         editedContent: contentDirty ? parsedEditor.value : undefined,
+        expectedContentHash,
       });
       toast('Document approved. Publishing is now unlocked.', 'success');
       await loadData();
@@ -254,7 +261,7 @@ function DocumentReview() {
     if (notes === null) return; // cancelled
     setBusy('reject');
     try {
-      await api.rejectDocument(activeDocument.id, notes.trim() || undefined);
+      await api.rejectDocument(activeDocument.id, notes.trim() || undefined, activeDocument.content_hash);
       toast('Document rejected', 'info');
       await loadData();
     } catch (err: any) {
@@ -280,6 +287,50 @@ function DocumentReview() {
       setBusy(null);
       await loadData();
     }
+  };
+
+  /** Feedback the model cited, resolved server-side from its F1..Fn labels (never model-written ids). */
+  const renderEvidence = () => {
+    let data: any = null;
+    try {
+      data = JSON.parse(editContentText);
+    } catch {
+      return null;
+    }
+    const evidence: EvidenceRef[] = Array.isArray(data?.evidence) ? data.evidence : [];
+    const unknowns: string[] = Array.isArray(data?.unknowns) ? data.unknowns.map(String) : [];
+    const generation = data?.generation && typeof data.generation === 'object' ? data.generation : null;
+    if (!evidence.length && !unknowns.length && !generation) return null;
+    return (
+      <div className="mt-8 space-y-5 border-t border-line pt-6">
+        {unknowns.length > 0 && (
+          <DocSection label="unknowns the model could not support from feedback">
+            <BulletList items={unknowns} />
+          </DocSection>
+        )}
+        {evidence.length > 0 && (
+          <DocSection label={`supporting feedback (${evidence.length})`}>
+            <ul className="space-y-2">
+              {evidence.map((e) => (
+                <li key={e.ref} className="rounded-lg border border-line bg-card px-3 py-2 text-[13.5px] leading-relaxed text-ink-2">
+                  <span className="mr-2 font-mono text-[11.5px] text-ink-3">
+                    {e.ref} · {e.source}
+                  </span>
+                  {e.excerpt}
+                </li>
+              ))}
+            </ul>
+          </DocSection>
+        )}
+        {generation && (
+          <p className="font-mono text-[11.5px] text-ink-3">
+            AI-drafted{generation.model ? ` by ${generation.model}` : ''}
+            {generation.provider ? ` via ${generation.provider}` : ''}
+            {generation.prompt_version ? ` · prompt ${generation.prompt_version}` : ''} · a person must approve it before it can be published
+          </p>
+        )}
+      </div>
+    );
   };
 
   const renderCleanView = () => {
@@ -609,6 +660,14 @@ function DocumentReview() {
                       <span className="font-mono text-[12.5px] font-normal text-ink-3">v{activeDocument.version}</span>
                     </h2>
                     <StatusBadge status={activeDocument.status} />
+                    {activeDocument.stale && (
+                      <span
+                        className="text-[12.5px] font-semibold text-warning"
+                        title="A parent document changed after this was approved. Review and approve it again before publishing."
+                      >
+                        Needs re-approval
+                      </span>
+                    )}
                     {isDirty && <span className="text-[12.5px] font-semibold text-warning">Unsaved changes</span>}
                   </div>
                   <p className="text-[12.5px] text-ink-3">Updated {new Date(activeDocument.updated_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</p>
@@ -687,7 +746,7 @@ function DocumentReview() {
                       )}
                     </>
                   ) : (
-                    <div className="min-h-[360px] rounded-xl border border-line bg-paper/50 p-6 md:p-8">{renderCleanView()}</div>
+                    <div className="min-h-[360px] rounded-xl border border-line bg-paper/50 p-6 md:p-8">{renderCleanView()}{renderEvidence()}</div>
                   )}
                 </div>
               </div>
