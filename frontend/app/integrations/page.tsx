@@ -9,6 +9,7 @@ import { useAuth } from '@/components/AuthContext';
 import { LoadingState, PageHeader } from '@/components/app/primitives';
 import { AlertTriangle, Check } from 'lucide-react';
 import { JiraConnectForm } from '@/components/JiraConnectForm';
+import { N8nSourceCard, SystemIntegrationsCard } from '@/components/integrations/N8nSourceCard';
 
 function TrackerMark({ letter, className }: { letter: string; className: string }) {
   return (
@@ -65,7 +66,7 @@ export default function IntegrationsPage() {
         <PageHeader
           eyebrow="workspace · integrations"
           title="Integrations"
-          description="Connect the tracker your engineers already use. Approved documents publish there as tickets."
+          description="Connect the tracker your engineers already use and the sources feedback comes from. Approved documents publish as tickets."
         />
 
         {error && (
@@ -142,6 +143,10 @@ export default function IntegrationsPage() {
             </div>
           )}
         </section>
+
+        <N8nSourceCard />
+
+        <SystemIntegrationsCard />
 
         <section aria-labelledby="next-title" className="space-y-3">
           <h2 id="next-title" className="text-[13px] font-semibold text-ink-2">

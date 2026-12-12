@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Inbox, Upload, Plug, Sun, Moon, Menu, X, User, LogOut, ChevronDown, ArrowUpRight, Compass, Clock } from 'lucide-react';
+import { Inbox, Upload, Plug, Sun, Moon, Menu, X, User, LogOut, ChevronDown, ArrowUpRight, Compass, Clock, GraduationCap } from 'lucide-react';
 import { useAuth } from './AuthContext';
 import { Wordmark } from './app/primitives';
 
@@ -22,6 +22,7 @@ const NAV = [
   { href: '/analytics', label: 'Time saved', icon: Clock, isActive: (p: string) => p === '/analytics' },
   { href: '/upload', label: 'Add feedback', icon: Upload, isActive: (p: string) => p === '/upload' },
   { href: '/integrations', label: 'Integrations', icon: Plug, isActive: (p: string) => p === '/integrations' },
+  { href: '/learning', label: 'Learning', icon: GraduationCap, isActive: (p: string) => p === '/learning' },
 ];
 
 const AUTH_PATHS = ['/login', '/signup', '/verify-otp', '/complete-profile', '/auth/callback', '/privacy', '/terms'];
@@ -35,6 +36,7 @@ function breadcrumb(pathname: string): { label: string; href?: string }[] {
     '/analytics': 'Time saved',
     '/upload': 'Add feedback',
     '/integrations': 'Integrations',
+    '/learning': 'Learning & evaluation',
     '/profile': 'Profile',
   };
   return [{ label: map[pathname] ?? 'Workspace' }];
